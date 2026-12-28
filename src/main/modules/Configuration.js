@@ -17,7 +17,7 @@ export class Configuration {
       stateDirectory: resolve(repositoryRoot, 'work/server'), startPython: true,
       workspaceDirectory: resolve(repositoryRoot, 'work/titles'),
       previewWindowSeconds: 90,
-      studioEditCategories: ['strong', 'mild', 'topic', 'manual'], editPlanningBatchSegments: 60,
+      studioEditCategories: ['strong', 'mild', 'religious', 'topic', 'manual'], editPlanningBatchSegments: 60,
       editPlanningMaxCharacters: 24000, editPlanningContextSegments: 2,
       topicPreflight: true, geminiDecisionModel: 'gemini-decision-2', topicDecisionThreshold: 0.2,
       geminiRewriteRequestsPerMinute: 10, geminiRewriteTokensPerMinute: 45000,

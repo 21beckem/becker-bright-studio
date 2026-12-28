@@ -15,6 +15,8 @@ import { FFmpeg } from '../modules/FFmpeg.js';
 import { Storage } from '../modules/Storage.js';
 import { Communication } from '../modules/Communication.js';
 import { ApplicationServer } from '../modules/ApplicationServer.js';
+import { Orchestrator } from '../modules/Orchestrator.js';
+import { TopicRewriter } from '../modules/services/TopicRewriter.js';
 
 async function directory(t) {
   const path = await mkdtemp(join(tmpdir(), 'bright-dub-'));
@@ -23,6 +25,54 @@ async function directory(t) {
 async function fixture(t) { return DubStudioFixture.fromObject({ directory: await directory(t) }).start(); }
 async function generated(t) { const f = await fixture(t), state = await f.state(); f.ids = state.edits.edits.map(edit => edit.id); await f.reference(f.ids[0]); await f.request('dubs.generate', { editId: f.ids[0] }); return f; }
 const mutation = (f, editId, change) => f.request('dubs.change', { change: { editId, ...change } });
+
+test('enabling Religious and rerunning automatic editing adds only new edits and preserves completed dub history and arrangements', async t => {
+  const f = await fixture(t), title = await Title.open({ work: f.work, storage: f.storage });
+  const transcript = await f.storage.readJson(title.artifacts.studioTranscript);
+  transcript.segments.splice(1, 0, { id: 'religious-line', start: 20, end: 22.8, text: 'Oh my God!',
+    words: ['Oh', 'my', 'God!'].map((word, index) => ({ id: `religious-word-${index}`, word, start: 20 + index, end: 20.8 + index })) });
+  await f.storage.writeJson(title.artifacts.studioTranscript, Transcript.forStudio({ record: transcript }).toStudioObject());
+  async function changeCategories(enabledCategories) {
+    const state = await f.state();
+    return f.orchestrator.execute('edits.change', { work: f.work, revision: state.edits.revision, transcriptRevision: state.transcript.revision,
+      change: { type: 'setCategories', enabledCategories } }, crypto.randomUUID());
+  }
+  await changeCategories(['strong', 'mild', 'manual']);
+  const firstId = (await f.state()).edits.edits[0].id;
+  await f.reference(firstId); await f.request('dubs.generate', { editId: firstId });
+  await f.request('dubs.generate', { editId: firstId });
+  const selected = (await f.state()).dubs.dubs[0];
+  const block = selected.takes.find(take => take.id === selected.selectedTakeId).blocks[0];
+  await mutation(f, firstId, { type: 'block', blockId: block.id, gain: .7, speed: 1.2 });
+  const savedTitle = await Title.open({ work: f.work, storage: f.storage });
+  const savedDubs = await readFile(savedTitle.artifacts.dubs), savedReferences = await readFile(savedTitle.artifacts.voiceReferences);
+  const recordings = await Promise.all((await f.storage.readJson(savedTitle.artifacts.dubs)).dubs.flatMap(dub => dub.takes).map(async take => ({ path: take.path, bytes: await readFile(take.path) })));
+  const before = await f.state();
+  await changeCategories(['strong', 'mild', 'religious', 'manual']);
+  let calls = 0;
+  const orchestrator = Orchestrator.fromObject({ configuration: f.configuration, storage: f.storage, ffmpeg: f.ffmpeg, clients: f.clients,
+    rewriteFactory: topics => TopicRewriter.fromObject({ topics, client: { rewrite: async () => {
+      calls++;
+      return { edits: [{ id: 'religious-line', scope: 'words', wordIds: transcript.segments[1].words.map(word => word.id), categories: ['religious'], replacement: 'Oh my word!' }] };
+    } } }) });
+  await orchestrator.initialize();
+  async function plan() {
+    const state = await f.state(orchestrator);
+    return orchestrator.execute('edits.plan', { work: f.work, revision: state.edits.revision, transcriptRevision: state.transcript.revision }, crypto.randomUUID());
+  }
+  const result = await plan();
+  assert.equal(result.edits.edits.length, before.edits.edits.length + 1);
+  for (const edit of before.edits.edits) assert.deepEqual(result.edits.edits.find(next => next.id === edit.id), edit);
+  assert.equal(result.edits.edits.find(edit => edit.segmentId === 'religious-line').replacement, 'Oh my word!');
+  await plan(); assert.equal(calls, 1);
+  const afterTitle = await Title.open({ work: f.work, storage: f.storage });
+  assert.equal(afterTitle.artifacts.dubs, savedTitle.artifacts.dubs);
+  assert.deepEqual(await readFile(afterTitle.artifacts.dubs), savedDubs);
+  assert.deepEqual(await readFile(afterTitle.artifacts.voiceReferences), savedReferences);
+  for (const recording of recordings) assert.deepEqual(await readFile(recording.path), recording.bytes);
+  const restarted = f.create(); await restarted.initialize();
+  assert.deepEqual((await f.state(restarted)).dubs, before.dubs);
+});
 
 test('first generation synthesizes and aligns one clean line, then gives each uncovered edit independent source copies', async t => {
   const f = await generated(t), state = await f.state();

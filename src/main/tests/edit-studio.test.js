@@ -31,6 +31,16 @@ const detections = () => PhraseReplacer.fromObject({ table: { mild: { damn: 'wow
 const planner = reply => EditPlanner.fromObject({ phraseReplacer: detections(), topicRewriter: TopicRewriter.fromObject({ client: { rewrite: reply }, topics: 'Unwanted sexual content' }) });
 const aiReply = source => ({ edits: [{ id: 'first', scope: 'words', wordIds: [source.segments[0].words[2].id], categories: ['mild'], replacement: 'really', reason: 'Natural wording' }] });
 
+test('Religious language starts enabled, while saved category choices and configuration overrides are preserved', () => {
+  const source = transcript(), defaults = Configuration.fromObject().get('studioEditCategories');
+  assert.ok(defaults.includes('religious'));
+  assert.deepEqual(model(source).studio.enabledCategories, defaults);
+  const saved = model(source).changed(source, { type: 'setCategories', enabledCategories: ['mild', 'manual'] });
+  assert.deepEqual(Edits.forStudio({ record: saved.toObject(), transcript: source, enabledCategories: defaults }).toObject(), saved.toObject());
+  const configured = Configuration.fromObject({ studioEditCategories: ['manual'] });
+  assert.deepEqual(Edits.forStudio({ transcript: source, enabledCategories: configured.get('studioEditCategories') }).studio.enabledCategories, ['manual']);
+});
+
 test('manual ranges keep source identities, accept multiple replacement words, and reject gaps/cross-segment coverage', () => {
   const source = transcript(), original = source.toStudioObject();
   const edits = add(model(source), source, [1, 2], { replacement: 'feels very', categories: ['mild'] });
@@ -95,7 +105,8 @@ test('automatic editing receives full context but inserts only detected word spa
 });
 
 test('rerunning AI preserves existing edits and disabled reservations; invalid and conflicting proposals remain warnings', async () => {
-  const source = transcript(), saved = add(model(source), source, [0], { replacement: 'It', categories: ['religious'] });
+  const source = transcript(), saved = add(model(source), source, [0], { replacement: 'It', categories: ['religious'] })
+    .changed(source, { type: 'setCategories', enabledCategories: ['strong', 'mild', 'topic', 'manual'] });
   const before = structuredClone(saved.edits[0]);
   const result = await planner(async () => ({ edits: [
     ...aiReply(source).edits,

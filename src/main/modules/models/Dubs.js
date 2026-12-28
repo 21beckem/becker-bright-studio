@@ -18,6 +18,29 @@ export class Dubs {
   get revision() { return this.record.revision; }
   get dubs() { return this.record.dubs; }
   selected(editId) { const dub = this.dubs.find(dub => dub.editId === editId); return dub?.takes.find(take => take.id === dub.selectedTakeId); }
+  withGeneratedTakes(generated, editIds, transcript, edits) {
+    const next = Dubs.fromObject(this.toObject());
+    for (const editId of editIds) {
+      const incoming = structuredClone(generated.dubs.find(dub => dub.editId === editId));
+      if (!incoming) throw new Error('Generated dub is missing');
+      const index = next.dubs.findIndex(dub => dub.editId === editId), previous = next.dubs[index];
+      if (index < 0) next.dubs.push(incoming); else next.dubs[index] = incoming;
+      try { next.validate(transcript, edits); }
+      catch (error) {
+        if (!/cannot overlap|beyond the movie|ignore section/.test(error.message)) throw error;
+        const added = incoming.takes.filter(take => !previous?.takes.some(saved => saved.id === take.id));
+        for (const take of added) {
+          if (take.blocks.length) take.unplacedBlocks = structuredClone(take.blocks);
+          take.blocks = [];
+          take.warnings.push(`Recording kept without placement: ${error.message} Select this take and adjust its start or speed to place it.`);
+        }
+        incoming.selectedTakeId = previous?.selectedTakeId ?? incoming.selectedTakeId;
+        next.validate(transcript, edits);
+      }
+    }
+    next.record.revision++;
+    return next.validate(transcript, edits);
+  }
   blocks(enabledIds) {
     return this.dubs.filter(dub => !enabledIds || enabledIds.has(dub.editId)).flatMap(dub => {
       const take = this.selected(dub.editId);

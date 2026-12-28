@@ -103,6 +103,8 @@ Automatic planning uses configurable segment batches and emits real batch counts
 
 `dubs.get` requires `work`. All other Dub requests require `work`, dub `revision`, `editRevision`, and `transcriptRevision`. Stale state returns `REVISION_CONFLICT`; requests are not replayed after disconnect. Read and preview requests remain available while processing. Operation names remain lowercase under the unchanged envelope.
 
+One `dubs.generate` may run alongside `dubs.change` and `dubs.fit` on unrelated edits. Snapshots include `generation: { editId, editIds, phase }` while generation is running, or null; `editIds` reserves every recipient, including first-generation copies. Changes to reserved edits and other mutation operations return `BUSY`. Dub saves are serialized; generation merges recipient takes into the latest saved state and rechecks overlap, keeping new conflicting takes unplaced. Concurrent adjustment responses retain `active: 'dubs.generate'`; generation completion returns `active: null, generation: null`. Clients must obtain current revisions before further mutations. Studio retries a revision-conflicted adjustment once only if its target record and upstream revisions are unchanged.
+
 | Operation | Additional request fields | Result |
 | --- | --- | --- |
 | `dubs.get` | None | Edit/transcript snapshot, version-2 dubs with all take identities/arrangements, selected-take words/waveform, references/selections, merged neighborhoods, defaults, active operation, last error. |
@@ -149,4 +151,4 @@ Example:
 {"v":1,"id":"open-1","t":"req","op":"title.open","d":{"work":"C:/Movies/test-work","input":"C:/Movies/test.mkv","track":0}}
 ```
 
-The first server has one open title and one active mutation/processing request. Additional work receives `BUSY`; status/snapshot requests stay available. This is a manual testing bridge to the approved durable queue design, not an implementation of that queue. No requests are automatically retried after disconnect or restart.
+The server has one open title and normally one active mutation/processing request. The Studio Dub exception permits unrelated `dubs.change`/`dubs.fit` alongside one `dubs.generate`, with serialized saves as described above. Other additional work receives `BUSY`; status/snapshot requests stay available. This is a manual testing bridge to the approved durable queue design, not an implementation of that queue. No requests are automatically retried after disconnect or restart.

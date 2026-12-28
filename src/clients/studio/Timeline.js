@@ -3,6 +3,7 @@ export class Timeline {
   #data = { segments: [], ignoreSections: [], duration: 1 }; #scale = 65; #time = 0; #selected = null; #drag = null; #hits = []; #disabled = false; #hover = null;
   #palette = ['#cfe8ff', '#d9eff0', '#e8e0ff', '#ffe8bd', '#ffdfdf', '#dcecc7', '#d9e2ff', '#f4dded'];
   #dubTool = 'trim'; #snap = true;
+  #lockedDubEdits = new Set();
   constructor(scroll, canvas, spacer, callbacks) {
     this.#scroll = scroll; this.#canvas = canvas; this.#spacer = spacer; this.#context = canvas.getContext('2d');
     this.#onSelect = callbacks.onSelect; this.#onCreate = callbacks.onCreate; this.#onChange = callbacks.onChange; this.#onSeek = callbacks.onSeek;
@@ -16,13 +17,14 @@ export class Timeline {
     canvas.addEventListener('keydown', event => {
       if (this.#disabled) return;
       if (this.#mode === 'review') { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); this.#onSeek(this.#time + (event.key === 'ArrowRight' ? 1 : -1)); } return; }
-      if (event.key === 'Delete' && this.#selected && (this.#mode === 'dub' ? this.#selected.kind === 'Dub' : this.#mode !== 'edit' || this.#selected.kind === 'Edit')) { event.preventDefault(); this.#onChange(this.#mode === 'dub' ? { type: 'delete', editId: this.#selected.editId, blockId: this.#selected.id } : { type: `delete${this.#selected.kind}`, id: this.#selected.id }); }
+      if (event.key === 'Delete' && this.#selected && !this.#lockedDubEdits.has(this.#selected.editId) && (this.#mode === 'dub' ? this.#selected.kind === 'Dub' : this.#mode !== 'edit' || this.#selected.kind === 'Edit')) { event.preventDefault(); this.#onChange(this.#mode === 'dub' ? { type: 'delete', editId: this.#selected.editId, blockId: this.#selected.id } : { type: `delete${this.#selected.kind}`, id: this.#selected.id }); }
       if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); this.#onSeek(this.#time + (event.key === 'ArrowRight' ? .1 : -.1)); }
     });
   }
   static fromObject({ scroll, canvas, spacer, ...callbacks }) { return new Timeline(scroll, canvas, spacer, callbacks); }
   setData(data) { this.#data = data; this.#owners = new Map((data.edits ?? []).flatMap(edit => edit.wordIds.map(id => [id, edit.id]))); this.#segments = new Map(data.segments.map(segment => [segment.id, segment])); this.#wordSegments = new Map(data.segments.flatMap(segment => segment.words.map(word => [word.id, segment]))); this.#spacer.style.width = `${Math.max(this.#scroll.clientWidth, ((data.range?.end ?? data.duration) - (data.range?.start ?? 0)) * this.#scale + 125)}px`; this.draw(); }
   setDubTools(tool, snap) { this.#dubTool = tool; this.#snap = snap; }
+  setDubLocks(editIds) { this.#lockedDubEdits = new Set(editIds); if (this.#lockedDubEdits.has(this.#drag?.hit?.item.editId)) this.#drag = null; this.draw(); }
   setDisabled(disabled) { this.#disabled = disabled; this.#canvas.setAttribute('aria-disabled', String(disabled)); }
   select(selection) { this.#selected = selection; this.draw(); }
   selectSourceWord(id, extend = false) {
@@ -60,6 +62,7 @@ export class Timeline {
       if (hit?.kind === 'Generate' || hit?.kind === 'Reference') { this.#onEdit({ kind: hit.kind, editId: hit.item.id }); return; }
       if (hit && ['Dub', 'FadeIn', 'FadeOut'].includes(hit.kind)) {
         this.#selected = { kind: 'Dub', id: hit.item.id, editId: hit.item.editId }; this.#onSelect(this.#selected);
+        if (this.#lockedDubEdits.has(hit.item.editId)) { this.draw(); return; }
         if (this.#dubTool === 'cut' && hit.kind === 'Dub') this.#onChange({ type: 'split', editId: hit.item.editId, blockId: hit.item.id, time });
         else { const edge = Math.abs(point.x - hit.x) <= 7 ? 'start' : Math.abs(point.x - hit.x - hit.width) <= 7 ? 'end' : null; this.#drag = { hit, edge, startX: point.x, x: point.x, time, current: time, moved: false }; }
       } else if (hit?.kind === 'Edit') { this.#selected = { kind: 'Edit', id: hit.item.id, editId: hit.item.id }; this.#onSelect(this.#selected); }

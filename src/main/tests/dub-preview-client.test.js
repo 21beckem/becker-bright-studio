@@ -16,12 +16,14 @@ function installGlobal(t, name, value) {
 
 class Element extends EventTarget {
   children = []; dataset = {}; style = {}; value = ''; textContent = ''; paused = true; currentTime = 0; disabled = false;
+  attributes = {};
   classList = { toggle() {} };
   get options() { return this.children; }
   append(...children) { this.children.push(...children); }
   prepend(child) { this.children.unshift(child); }
   replaceChildren() { this.children = []; }
-  setAttribute() {}
+  setAttribute(name, value) { this.attributes[name] = value; }
+  checkValidity() { return true; }
   removeAttribute(name) { delete this[name]; }
   pause() { this.paused = true; }
   async play() { this.paused = false; }
@@ -110,7 +112,7 @@ test('Dub editing unlocks before rendering, debounces 1500ms, and cancels hidden
   installGlobal(t, 'window', new EventTarget());
   const timelineUrl = moduleUrl(`export class Timeline {
     static fromObject(options) { globalThis.dubPreviewTimeline = options; return new Timeline(); }
-    setTime() {} setData() {} select() {} setDisabled(value) { globalThis.dubPreviewDisabled = value; }
+    setTime() {} setData() {} select() {} setDubLocks() {} setDisabled(value) { globalThis.dubPreviewDisabled = value; }
   }`);
   const source = (await clientSource('DubView'))
     .replace("'./Timeline.js'", JSON.stringify(timelineUrl))
@@ -146,4 +148,84 @@ test('Dub editing unlocks before rendering, debounces 1500ms, and cancels hidden
   assert.equal(previews, 2);
   assert.equal(root.querySelector('#dub-video').src, undefined);
   delete globalThis.dubPreviewTimeline; delete globalThis.dubPreviewDisabled;
+});
+
+test('Dub generation leaves other controls usable and preserves a field being typed when generation completes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  installGlobal(t, 'cancelAnimationFrame', () => {});
+  installGlobal(t, 'document', { createElement: tag => Object.assign(new Element(), { tag }) });
+  installGlobal(t, 'window', new EventTarget());
+  const elements = new Map(), root = new Element();
+  root.querySelector = selector => { if (!elements.has(selector)) elements.set(selector, new Element()); return elements.get(selector); };
+  const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);
+  root.querySelectorAll = selectors => [...new Set(selectors.split(',').flatMap(value => {
+    const selector = value.trim();
+    if (selector === '.dub-control') return ['generate', 'takes', 'reference', 'play-preview', 'prev', 'next', 'tool', 'split'].map(id => root.querySelector(`#dub-${id}`));
+    if (selector === '#dub-reference-panel .dub-control') return [];
+    const [id, tag] = selector.split(' ');
+    return tag ? descendants(root.querySelector(id)).filter(element => element.tag === tag) : [root.querySelector(id)];
+  }))];
+  const timeline = { disabled: false, locks: [] };
+  installGlobal(t, 'dubGenerationTimeline', timeline);
+  const timelineUrl = moduleUrl(`export class Timeline {
+    static fromObject(options) { globalThis.dubGenerationTimeline.options = options; return new Timeline(); }
+    setTime() {} setData() {} select() {} fit() {}
+    setDubLocks(ids) { globalThis.dubGenerationTimeline.locks = ids; }
+    setDisabled(value) { globalThis.dubGenerationTimeline.disabled = value; }
+  }`);
+  const source = (await clientSource('DubView'))
+    .replace("'./Timeline.js'", JSON.stringify(timelineUrl))
+    .replace("'./PlaybackController.js'", JSON.stringify(playbackUrl))
+    .replace("'./Utils.js'", JSON.stringify(moduleUrl(await clientSource('Utils'))));
+  const { DubView } = await import(moduleUrl(source));
+  const settings = { fit: 'phrase', cfg: .5, exag: .5 };
+  const edits = ['first', 'second'].map((id, index) => ({ id, segmentId: id, enabled: true, replacement: id, original: id, start: index * 10 + 1, end: index * 10 + 2 }));
+  const dubs = edits.map(edit => ({ editId: edit.id, selectedTakeId: edit.id, settings, takes: [{ id: edit.id, text: edit.id, duration: 2, legacy: true, warnings: [], blocks: [{ id: edit.id, start: edit.start, sourceStart: 0, sourceEnd: 1, speed: 1, fadeIn: 0, fadeOut: 0, gain: 1 }] }] }));
+  const state = { title: { name: 'Movie' }, transcript: { revision: 1, duration: 100 }, edits: { revision: 1, edits }, dubs: { revision: 1, dubs }, references: { references: [], selections: Object.fromEntries(edits.map(edit => [edit.id, { available: true, segmentIds: [], repeat: 1, duration: 0 }])) }, neighborhoods: [], active: null, generation: null };
+  const generation = deferred(), calls = [];
+  const view = DubView.fromObject({ root, request: async (operation, data, options) => {
+    calls.push({ operation, data: structuredClone(data) });
+    if (operation === 'dubs.preview') return windowAt(`preview-${data.revision}`);
+    if (operation === 'dubs.generate') {
+      state.active = operation; state.generation = { editId: 'first', editIds: ['first'], phase: 'generating' };
+      options.onProgress({ phase: 'starting' });
+      return generation.promise;
+    }
+    if (operation === 'dubs.change') {
+      if (data.revision !== state.dubs.revision) throw Object.assign(new Error('Revision changed'), { code: 'REVISION_CONFLICT' });
+      const block = state.dubs.dubs.find(dub => dub.editId === data.change.editId).takes[0].blocks[0];
+      for (const key of ['start', 'sourceStart', 'sourceEnd', 'speed', 'fadeIn', 'fadeOut', 'gain']) if (data.change[key] !== undefined) block[key] = data.change[key];
+      state.dubs.revision++;
+    }
+    return structuredClone(state);
+  } });
+  const click = element => element.dispatchEvent(new Event('click'));
+  const speedField = () => descendants(root.querySelector('#dub-inspector')).find(element => element.attributes['aria-label'] === 'Speed (×)');
+  view.setConnected(true); await view.open('one');
+  click(root.querySelector('#dub-generate')); await settle();
+  assert.equal(root.querySelector('#dub-overlay').hidden, true);
+  assert.equal(root.querySelector('#dub-generate').disabled, true);
+  assert.equal(timeline.disabled, false);
+  assert.deepEqual(timeline.locks, ['first']);
+  assert.equal(speedField().disabled, true);
+  click(root.querySelector('#dub-edits').children[1]);
+  assert.equal(speedField().disabled, false);
+  click(root.querySelector('#dub-generate')); await settle();
+  assert.equal(calls.filter(call => call.operation === 'dubs.generate').length, 1);
+  let speed = speedField(); speed.value = '1.2'; speed.dispatchEvent(new Event('input')); speed.dispatchEvent(new Event('change')); await settle();
+  assert.equal(state.dubs.dubs[1].takes[0].blocks[0].speed, 1.2);
+  assert.equal(timeline.disabled, false);
+  t.mock.timers.tick(1500); await settle();
+  assert.ok(calls.some(call => call.operation === 'dubs.preview' && call.data.revision === 2));
+  speed = speedField(); speed.value = '1.75'; speed.dispatchEvent(new Event('input'));
+  state.dubs.revision++; state.active = null; state.generation = null;
+  generation.resolve(structuredClone(state)); await settle();
+  assert.equal(speedField(), speed);
+  assert.equal(speedField().value, '1.75');
+  assert.equal(root.querySelector('#dub-generate').disabled, false);
+  speed.dispatchEvent(new Event('change')); await settle();
+  assert.equal(state.dubs.dubs[1].takes[0].blocks[0].speed, 1.75);
+  assert.equal(calls.filter(call => call.operation === 'dubs.change').length, 3);
+  assert.equal(root.querySelector('#dub-save').textContent, 'All changes saved');
+  view.hide();
 });

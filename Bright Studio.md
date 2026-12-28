@@ -64,7 +64,7 @@ An AI edit button runs contextual rewriting and profanity filters. Its edits are
 
 Automatic editing adds replacements only in uncovered source spans and preserves all existing edits, including category-disabled edits. Conflicting or invalid proposals and unresolved detections remain visible as warnings. AI receives full original segment context and existing replacement wording, while the saved edit covers only its selected source words. Re-running automatic editing never silently replaces saved wording.
 
-Category toggles control detection and application of saved edits. Disabling a category preserves its edits, dubs, and source-word reservations. An edit with several categories applies when any assigned category is enabled. Manual edits start in the Manual category; the inspector can assign one or more categories. Initial enabled categories are Strong language, Mild language, Sexual content, and Manual; Religious language is available but initially off. Defaults live in configuration.
+Category toggles control detection and application of saved edits. Disabling a category preserves its edits, dubs, and source-word reservations. An edit with several categories applies when any assigned category is enabled. Manual edits start in the Manual category; the inspector can assign one or more categories. Initial enabled categories are Strong language, Mild language, Religious language, Sexual content, and Manual. Defaults live in configuration; saved category choices are retained for existing titles.
 
 ### Timeline
 

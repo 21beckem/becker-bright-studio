@@ -79,7 +79,8 @@ export class ApplicationServer {
       if (!operations.has(operation)) throw Object.assign(new Error('Unknown application operation'), { code: 'UNKNOWN_OPERATION' });
       try { this.#communication.validate(value); } catch { throw Object.assign(new Error('Invalid command payload; see app.schema.json'), { code: 'INVALID_MESSAGE' }); }
       if (value.t !== 'req') throw Object.assign(new Error('Only requests are accepted'), { code: 'INVALID_MESSAGE' });
-      if (this.#closing || (this.#orchestrator.active && !['app.status', 'title.get', 'library.list', 'transcript.get', 'transcript.preview', 'edits.get', 'dubs.get', 'dubs.preview', 'review.get'].includes(operation))) throw Object.assign(new Error('The server is busy; wait for the current operation'), { code: 'BUSY', retry: true });
+      const editingDuringGeneration = this.#orchestrator.active?.operation === 'dubs.generate' && ['dubs.change', 'dubs.fit'].includes(operation);
+      if (this.#closing || (this.#orchestrator.active && !editingDuringGeneration && !['app.status', 'title.get', 'library.list', 'transcript.get', 'transcript.preview', 'edits.get', 'dubs.get', 'dubs.preview', 'review.get'].includes(operation))) throw Object.assign(new Error('The server is busy; wait for the current operation'), { code: 'BUSY', retry: true });
       this.#send(connection, id, 'ack', operation, {});
       const result = operation === 'app.status'
         ? { active: this.#orchestrator.active, services: await this.#processes.status(), startupError: this.#startupError }

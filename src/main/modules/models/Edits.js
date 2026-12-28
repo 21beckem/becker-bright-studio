@@ -85,7 +85,7 @@ export class Edits {
     }
     return { segment, words };
   }
-  static forStudio({ record = {}, transcript, enabledCategories = ['strong', 'mild', 'topic', 'manual'] }) {
+  static forStudio({ record = {}, transcript, enabledCategories = ['strong', 'mild', 'religious', 'topic', 'manual'] }) {
     if (record.schema_version !== undefined && ![1, 2].includes(record.schema_version)) throw new Error('Unsupported saved edits version');
     if (record.schema_version === 2) { const result = Edits.fromObject(record); result.validateStudio(transcript); return result; }
     const result = Edits.fromObject({ schema_version: 2, revision: 0, enabledCategories, planningWarnings: [], source: record.source, edits: [] });

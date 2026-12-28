@@ -91,19 +91,26 @@ export class Dubber {
     take.blocks = (await this.composer.prepareLevels({ source: options.source, audioTrack: options.audioTrack, blocks: take.blocks.map(block => ({ ...block, path: take.path })), directory })).map(({ path, ...block }) => block);
     return next;
   }
-  async generateStudio({ transcript, edits, dubs, references, editId, referencePath, directory, options, onEvent = () => {} }) {
+  static generationEditIds({ transcript, edits, dubs, references, editId }) {
     const edit = edits.edits.find(edit => edit.id === editId);
     if (!edit || !edits.approved().some(candidate => candidate.id === editId)) throw new Error('Select an enabled edit to generate');
+    const selection = references.resolved(editId, transcript);
+    const current = dubs.dubs.find(dub => dub.editId === editId);
+    return (current?.takes.length ? [edit] : edits.approved().filter(candidate => candidate.segmentId === edit.segmentId).filter(candidate => {
+      if (dubs.dubs.find(dub => dub.editId === candidate.id)?.takes.length) return false;
+      const other = references.selection(candidate.id);
+      return !other.segmentIds.length && !other.legacyPath && !other.referenceId || VoiceReferences.fingerprint(other) === VoiceReferences.fingerprint(selection);
+    })).map(candidate => candidate.id);
+  }
+  async generateStudio({ transcript, edits, dubs, references, editId, referencePath, directory, options, onEvent = () => {} }) {
+    const edit = edits.edits.find(edit => edit.id === editId);
+    const recipientIds = Dubber.generationEditIds({ transcript, edits, dubs, references, editId });
+    const recipients = recipientIds.map(id => edits.edits.find(candidate => candidate.id === id));
     const segment = transcript.segments.find(segment => segment.id === edit.segmentId);
     const sameLine = edits.approved().filter(candidate => candidate.segmentId === segment.id);
     const tokens = Dubber.cleanLine(segment, sameLine), text = tokens.map(token => token.text).join(' ');
     const selection = references.resolved(editId, transcript);
     const current = dubs.dubs.find(dub => dub.editId === editId), settings = current?.settings ?? options.settings;
-    const recipients = current?.takes.length ? [edit] : sameLine.filter(candidate => {
-      if (dubs.dubs.find(dub => dub.editId === candidate.id)?.takes.length) return false;
-      const other = references.selection(candidate.id);
-      return !other.segmentIds.length && !other.legacyPath && !other.referenceId || VoiceReferences.fingerprint(other) === VoiceReferences.fingerprint(selection);
-    });
     await this.storage.ensureDirectory(directory);
     const generatedPath = join(directory, 'generated.wav'); onEvent({ phase: 'generating' });
     const result = await this.client.generate(text, referencePath, generatedPath, { exag: settings.exag, cfg: settings.cfg }, onEvent);
