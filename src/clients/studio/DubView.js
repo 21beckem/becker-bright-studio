@@ -5,6 +5,7 @@ import { Utils } from './Utils.js';
 export class DubView {
   #root; #request; #timeline; #playback; #state; #work; #editId; #blockId; #neighborhood = 0; #mode = 'new';
   #connected = false; #saving = false; #dirty = false; #queue = Promise.resolve(); #poll; #generation = 0; #referenceOpen = false; #referenceScrollEdit; #hidden = true;
+  #previewTimer;
   constructor(root, request) {
     this.#root = root; this.#request = request; this.#build();
     this.#timeline = Timeline.fromObject({ mode: 'dub', scroll: this.#el('dub-timeline-scroll'), canvas: this.#el('dub-timeline-canvas'), spacer: this.#el('dub-timeline-spacer'),
@@ -65,7 +66,7 @@ export class DubView {
       <section class="title-panel dub-edit-list"><h2>Edits</h2><div id="dub-edits"></div></section>
       <dialog id="dub-reference-choice"><h2 id="dub-choice-title"></h2><p id="dub-choice-help"></p><div id="dub-choice-buttons" class="transcript-toolbar"></div></dialog>`;
   }
-  setConnected(connected) { this.#connected = connected; if (!connected) { this.#playback.pause(); this.#el('dub-reference-audio').pause(); if (this.#work) this.#notice('Disconnected. Reconnect to check saved work; requests are never replayed.', true); } this.#controls(); }
+  setConnected(connected) { this.#connected = connected; if (!connected) { clearTimeout(this.#previewTimer); this.#playback.close(); this.#el('dub-reference-audio').pause(); if (this.#work) this.#notice('Disconnected. Reconnect to check saved work; requests are never replayed.', true); } this.#controls(); }
   async reconnect() {
     if (!this.#work) return;
     try { this.#dirty = false; this.#accept(await this.#request('dubs.get', { work: this.#work })); if (!this.#hidden) await this.#refreshPreview(); } catch (error) { this.#notice(error.message, true); }
@@ -73,14 +74,14 @@ export class DubView {
   async open(work) {
     if (!await this.beforeLeave()) return;
     const generation = ++this.#generation; this.#work = work; this.#hidden = false; this.#state = null; this.#editId = null; this.#blockId = null; this.#neighborhood = 0; this.#referenceOpen = false; this.#referenceScrollEdit = null;
-    this.#playback.close(); clearTimeout(this.#poll); this.#controls();
+    clearTimeout(this.#previewTimer); this.#playback.close(); clearTimeout(this.#poll); this.#controls();
     try {
       const state = await this.#request('dubs.get', { work }); if (generation !== this.#generation) return;
       this.#accept(state); this.#el('dub-title').textContent = state.title.name;
       this.#configurePlayback(); await this.#playback.open(work, state.transcript.duration, this.#range().start);
     } catch (error) { this.#notice(error.message, true); }
   }
-  hide() { this.#hidden = true; this.#playback.pause(); this.#el('dub-reference-audio').pause(); }
+  hide() { this.#hidden = true; clearTimeout(this.#previewTimer); this.#playback.close(); this.#el('dub-reference-audio').pause(); }
   async beforeLeave() { await this.#queue; if (this.#dirty) { this.#notice('Correct the unsaved field, or use Reload to discard it before leaving.', true); return false; } return true; }
   async reload(discard = false) {
     if (!this.#work) return;
@@ -97,7 +98,13 @@ export class DubView {
   #take() { const dub = this.#dub(); return dub?.takes.find(take => take.id === dub.selectedTakeId); }
   #block() { return this.#take()?.blocks.find(block => block.id === this.#blockId); }
   #configurePlayback() { this.#playback.configure({ operation: 'dubs.preview', data: () => ({ ...this.#revision(), mode: this.#mode }), range: this.#range(), label: this.#mode === 'new' ? 'New audio · selected takes' : 'Original audio' }); }
-  async #refreshPreview(time = this.#playback.time) { if (!this.#state || this.#hidden) return; this.#configurePlayback(); await this.#playback.refresh(time); }
+  async #refreshPreview(time = this.#playback.time) { clearTimeout(this.#previewTimer); if (!this.#state || this.#hidden || !this.#connected) return; this.#configurePlayback(); await this.#playback.refresh(time); }
+  #schedulePreview() {
+    clearTimeout(this.#previewTimer);
+    if (this.#hidden || !this.#connected) return;
+    this.#el('dub-preview-status').textContent = 'Updating preview…';
+    this.#previewTimer = setTimeout(() => { void this.#refreshPreview(); }, 1500);
+  }
   #accept(state) {
     this.#state = state;
     this.#notice('');
@@ -224,7 +231,7 @@ export class DubView {
     if (this.#referenceScrollEdit !== this.#editId) { this.#referenceScrollEdit = this.#editId; const current = [...lines.children].find(line => line.dataset.segment === this.#edit()?.segmentId); if (current) lines.scrollTop = Math.max(0, current.offsetTop - lines.offsetTop - lines.clientHeight / 3); }
     this.#controls();
   }
-  async #referenceChange(change) { this.#el('dub-reference-audio').pause(); this.#el('dub-reference-audio').removeAttribute('src'); return this.#mutate('dubs.reference', { change: { ...change, editId: this.#editId } }, false); }
+  async #referenceChange(change) { this.#el('dub-reference-audio').pause(); this.#el('dub-reference-audio').removeAttribute('src'); return this.#mutate('dubs.reference', { change: { ...change, editId: this.#editId } }); }
   #useCurrentSegment() { const segmentId = this.#edit()?.segmentId; if (segmentId) return this.#referenceChange({ type: 'select', segmentIds: [segmentId], repeat: this.#reference().repeat }); }
   #choice(title, help, choices) {
     const dialog = this.#el('dub-reference-choice'); this.#el('dub-choice-title').textContent = title; this.#el('dub-choice-help').textContent = help; const buttons = this.#el('dub-choice-buttons'); buttons.replaceChildren();
@@ -243,22 +250,22 @@ export class DubView {
     if (mode) await this.#referenceChange({ type: 'use', referenceId: named.id, link: mode === 'link' }); else { this.#dirty = false; this.#renderReference(); this.#el('dub-save').textContent = 'All changes saved'; }
   }
   async #unlink() { if (!this.#reference().referenceId) return; const mode = await this.#choice('Break reference link', 'Other edits keep their shared reference.', [['clear', 'Break link and clear selections'], ['keep', 'Break link and keep a private copy']]); if (mode) await this.#referenceChange({ type: 'unlink', keep: mode === 'keep' }); }
-  async #audition() { const state = await this.#mutate('dubs.audition', { editId: this.#editId }, false); if (state?.auditionUrl) { const audio = this.#el('dub-reference-audio'); this.#playback.pause(); audio.src = state.auditionUrl; try { await audio.play(); } catch { this.#notice('Reference ready. Press Play in the audio controls.'); } } }
+  async #audition() { const state = await this.#mutate('dubs.audition', { editId: this.#editId }); if (state?.auditionUrl) { const audio = this.#el('dub-reference-audio'); this.#playback.pause(); audio.src = state.auditionUrl; try { await audio.play(); } catch { this.#notice('Reference ready. Press Play in the audio controls.'); } } }
   async #generate() { if (!this.#edit()) return; if (!this.#reference().available) { this.#showReference(); this.#notice('Select reference segments first.'); return; } await this.#mutate('dubs.generate', { editId: this.#editId }); }
   async #split() { const block = this.#block(); if (block) await this.#mutate('dubs.change', { change: { type: 'split', editId: this.#editId, blockId: block.id, time: this.#playback.time } }); }
-  #mutate(operation, data, refresh = true) {
+  #mutate(operation, data) {
     if (this.#saving) return this.#queue.then(() => null);
     this.#saving = true; this.#controls();
     const task = this.#queue.then(async () => {
       if (!this.#connected || !this.#state || this.#state.active) { this.#saving = false; this.#controls(); return null; }
-      this.#saving = true; if (refresh) this.#playback.invalidate(); else this.#playback.pause(); this.#el('dub-reference-audio').pause();
+      this.#saving = true; clearTimeout(this.#previewTimer); this.#playback.invalidate(true); this.#el('dub-reference-audio').pause();
       this.#el('dub-overlay').dataset.processing = String(['dubs.generate', 'dubs.audition'].includes(operation)); this.#el('dub-progress-title').textContent = operation === 'dubs.audition' ? 'Assembling voice reference' : 'Creating replacement audio';
       this.#el('dub-progress').textContent = 'Starting…'; this.#el('dub-save').textContent = 'Saving…'; this.#controls();
       try {
         const state = await this.#request(operation, { work: this.#work, ...this.#revision(), ...data }, { timeoutMs: 0, onProgress: event => { this.#el('dub-progress').textContent = event.phase.replaceAll('_', ' '); } });
         this.#dirty = false; this.#accept(state); this.#notice(''); return state;
       } catch (error) { if (data.change?.type === 'take') this.#el('dub-takes').value = this.#dub()?.selectedTakeId ?? ''; this.#notice(error.message, true); this.#el('dub-save').textContent = 'Not saved'; return null; }
-      finally { if (refresh && !this.#hidden) await this.#refreshPreview(); this.#saving = false; if (this.#el('dub-save').textContent === 'Saving…') this.#el('dub-save').textContent = 'All changes saved'; this.#controls(); }
+      finally { this.#saving = false; if (this.#el('dub-save').textContent === 'Saving…') this.#el('dub-save').textContent = 'All changes saved'; this.#controls(); this.#schedulePreview(); }
     });
     this.#queue = task.catch(() => {}); return task;
   }

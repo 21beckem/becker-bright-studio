@@ -5,6 +5,7 @@ import { Utils } from './Utils.js';
 export class EditView {
   #root; #request; #timeline; #playback; #state; #work; #selection = null; #connected = false; #planning = false; #saving = false;
   #queue = Promise.resolve(); #pending = null; #textDraft = null; #timer; #poll; #generation = 0;
+  #progressTimer; #batchProgress = ''; #visible = false;
   constructor(root, request) {
     this.#root = root; this.#request = request; this.#build();
     this.#timeline = Timeline.fromObject({ mode: 'edit', scroll: this.#el('edit-timeline-scroll'), canvas: this.#el('edit-timeline-canvas'), spacer: this.#el('edit-timeline-spacer'),
@@ -46,6 +47,7 @@ export class EditView {
   async open(work) {
     if (!await this.beforeLeave()) return;
     const generation = ++this.#generation; this.#work = work; this.#state = null; this.#selection = null; this.#planning = false;
+    this.#visible = true; this.#clearProgressWait(); this.#batchProgress = '';
     clearTimeout(this.#poll); this.#playback.close(); this.#controls(); this.#el('edit-save').textContent = 'Loading…';
     try {
       const state = await this.#request('edits.get', { work });
@@ -56,9 +58,9 @@ export class EditView {
       void this.#playback.open(work, state.transcript.duration);
     } catch (error) { this.#notice(error.message, true); this.#el('edit-save').textContent = 'Could not load'; }
   }
-  setConnected(connected) { this.#connected = connected; this.#controls(); if (!connected) { this.#playback.pause(); if (this.#work) this.#notice('Disconnected. Reload after reconnecting before retrying an uncertain change.', true); } }
+  setConnected(connected) { this.#connected = connected; this.#controls(); if (!connected) { this.#clearProgressWait(); this.#playback.pause(); if (this.#work) this.#notice('Disconnected. Reload after reconnecting before retrying an uncertain change.', true); } }
   async reconnect() { if (this.#work) await this.reload(); }
-  hide() { this.#playback.pause(); }
+  hide() { this.#visible = false; this.#clearProgressWait(); this.#playback.pause(); }
   async beforeLeave() {
     clearTimeout(this.#timer);
     if (this.#pending) { const change = this.#pending; this.#pending = null; await this.change(change); }
@@ -223,14 +225,35 @@ export class EditView {
     for (const edit of this.#state.edits.edits) for (const warning of edit.warnings ?? []) this.#paragraph(warnings, `${edit.original}: ${this.#warningText(warning)}`, 'detail-warning');
     if (!warnings.children.length) this.#paragraph(warnings, 'No unresolved warnings.');
   }
+  #clearProgressWait() { clearInterval(this.#progressTimer); this.#progressTimer = null; }
+  #showProgress(event) {
+    this.#clearProgressWait();
+    const phase = event.phase.replaceAll('_', ' ');
+    if (event.unit === 'seconds' && event.phase.startsWith('waiting_')) {
+      const deadline = Date.now() + Math.max(0, event.done ?? 0) * 1000;
+      const render = () => {
+        const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        this.#el('edit-progress').textContent = `${this.#batchProgress ? `${this.#batchProgress} · ` : ''}${phase} · ${seconds} seconds`;
+        if (!seconds) this.#clearProgressWait();
+      };
+      render();
+      if (this.#visible && deadline > Date.now()) this.#progressTimer = setInterval(render, 250);
+      return;
+    }
+    const text = phase + (event.total ? ` · ${event.done}/${event.total} ${event.unit}` : '');
+    if (event.total) this.#batchProgress = text;
+    else if (!event.phase.startsWith('resuming_')) this.#batchProgress = '';
+    this.#el('edit-progress').textContent = text;
+  }
   async #runPlan() {
     if (!this.#state || !await this.beforeLeave()) return;
+    this.#clearProgressWait(); this.#batchProgress = ''; this.#el('edit-progress').textContent = 'Starting…';
     this.#planning = true; this.#controls(); this.#playback.pause(); this.#el('edit-save').textContent = 'Processing…';
     try {
       const result = await this.#request('edits.plan', { work: this.#work, revision: this.#state.edits.revision, transcriptRevision: this.#state.transcript.revision }, {
-        timeoutMs: 0, onProgress: event => { this.#el('edit-progress').textContent = event.phase.replaceAll('_', ' ') + (event.total ? ` · ${event.done}/${event.total} ${event.unit}` : ''); },
+        timeoutMs: 0, onProgress: event => this.#showProgress(event),
       }); this.#accept(result); this.#notice('Automatic editing finished. Check the replacements and any warnings.');
     } catch (error) { this.#notice(error.message, true); this.#el('edit-save').textContent = 'Automatic editing failed'; }
-    finally { this.#planning = false; this.#controls(); }
+    finally { this.#clearProgressWait(); this.#planning = false; this.#controls(); }
   }
 }

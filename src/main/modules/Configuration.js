@@ -18,6 +18,11 @@ export class Configuration {
       workspaceDirectory: resolve(repositoryRoot, 'work/titles'),
       previewWindowSeconds: 90,
       studioEditCategories: ['strong', 'mild', 'topic', 'manual'], editPlanningBatchSegments: 60,
+      editPlanningMaxCharacters: 24000, editPlanningContextSegments: 2,
+      topicPreflight: true, geminiDecisionModel: 'gemini-decision-2', topicDecisionThreshold: 0.2,
+      geminiRewriteRequestsPerMinute: 10, geminiRewriteTokensPerMinute: 45000,
+      geminiDecisionRequestsPerMinute: 180, geminiDecisionTokensPerMinute: 45000,
+      geminiMaxRetries: 4, geminiRetryDelayMs: 60000, geminiMaxRetryDelayMs: 180000,
       serviceStartupTimeoutMs: 60000,
       pythonServices: [
         { name: 'stt', executable: pythonPath('stt'), args: ['-u', resolve(serviceRoot('stt'), 'run.py')] },

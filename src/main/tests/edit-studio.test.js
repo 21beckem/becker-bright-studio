@@ -10,6 +10,7 @@ import { Title } from '../modules/models/Title.js';
 import { PhraseReplacer } from '../modules/services/PhraseReplacer.js';
 import { TopicRewriter } from '../modules/services/TopicRewriter.js';
 import { EditPlanner } from '../modules/services/EditPlanner.js';
+import { TopicScreener } from '../modules/services/TopicScreener.js';
 import { TranscriptCorrector } from '../modules/services/TranscriptCorrector.js';
 import { Storage } from '../modules/Storage.js';
 import { FFmpeg } from '../modules/FFmpeg.js';
@@ -138,7 +139,8 @@ async function fixture(t) {
   await import('node:fs/promises').then(fs => fs.writeFile(topics, 'Unwanted sexual references'));
   const configuration = Configuration.fromObject({ serverPort: 0, startPython: false, pythonServices: [], stateDirectory: join(directory, 'state'), workspaceDirectory: join(directory, 'titles'), phraseTablePath: phrases, topicsPath: topics });
   let reply = async () => aiReply(transcript());
-  const create = (suppliedStorage = storage) => Orchestrator.fromObject({ configuration, storage: suppliedStorage, ffmpeg,
+  const create = (suppliedStorage = storage, { screenerFactory = () => null } = {}) => Orchestrator.fromObject({ configuration, storage: suppliedStorage, ffmpeg,
+    screenerFactory,
     rewriteFactory: topicText => TopicRewriter.fromObject({ topics: topicText, client: { rewrite: prompt => reply(prompt) } }) });
   let orchestrator = create();
   const added = await orchestrator.execute('library.add', { input }, 'add'), work = added.title.work;
@@ -215,6 +217,43 @@ test('automatic planning runs through the server envelope and reconciles after b
   assert.equal(final.edits.edits[0].replacement, 'really'); assert.equal(final.edits.edits[0].enabled, true);
   const root = `http://127.0.0.1:${server.address.port}`;
   for (const name of ['EditView', 'Utils']) assert.equal((await fetch(`${root}/${name}.js`)).status, 200);
+});
+
+test('server restart reuses completed decisions and rewrites through provider and final-commit failures', async t => {
+  const f = await fixture(t), source = transcript();
+  f.configuration.values.editPlanningBatchSegments = 1; f.configuration.values.editPlanningContextSegments = 0;
+  let decisions = 0, rewrites = 0, failProvider = true, failCommit = true;
+  const screenerFactory = topics => TopicScreener.fromObject({ topics, client: { model: 'fake-decision', async decide(request) {
+    decisions++; return { answers: Object.fromEntries(Object.keys(request.questions).map(key => [key, { type: 'noul', noul: 0.8 }])) };
+  } } });
+  f.reply(async prompt => {
+    rewrites++;
+    if (failProvider && rewrites === 2) throw new Error('Minute quota exhausted');
+    const [id] = JSON.parse(prompt.split('Editable target segment IDs: ')[1].split('. All other')[0]);
+    return { edits: [{ id, scope: 'words', wordIds: [source.segments.find(segment => segment.id === id).words[id === 'first' ? 2 : 0].id],
+      categories: [id === 'first' ? 'mild' : 'topic'], replacement: id === 'first' ? 'really' : 'Everything' }] };
+  });
+  const failing = Object.create(f.storage);
+  failing.writeJson = async (path, record) => {
+    if (failCommit && path === join(f.work, 'title.json') && record.artifacts.edits) throw new Error('Commit interrupted');
+    return f.storage.writeJson(path, record);
+  };
+  let orchestrator = f.create(failing, { screenerFactory }); await orchestrator.initialize();
+  const run = async () => {
+    const state = await orchestrator.execute('edits.get', { work: f.work }, 'get');
+    return orchestrator.execute('edits.plan', { work: f.work, revision: state.edits.revision, transcriptRevision: state.transcript.revision }, crypto.randomUUID());
+  };
+  await assert.rejects(run(), /Minute quota/);
+  assert.equal((await orchestrator.execute('edits.get', { work: f.work }, 'unchanged')).edits.edits.length, 0);
+  assert.equal(decisions, 2); assert.equal(rewrites, 2);
+  failProvider = false; orchestrator = f.create(failing, { screenerFactory }); await orchestrator.initialize();
+  await assert.rejects(run(), /Commit interrupted/);
+  assert.equal(decisions, 2); assert.equal(rewrites, 3);
+  assert.equal(await f.storage.exists(join(f.work, 'edit-planning-checkpoint.json')), true);
+  failCommit = false; orchestrator = f.create(f.storage, { screenerFactory }); await orchestrator.initialize();
+  const result = await run(); assert.equal(result.edits.edits.length, 2);
+  assert.equal(decisions, 2); assert.equal(rewrites, 3);
+  assert.equal(await f.storage.exists(join(f.work, 'edit-planning-checkpoint.json')), false);
 });
 
 test('edit contracts reject timing changes, malformed selections, and empty replacements', () => {

@@ -4,23 +4,34 @@ export class PhraseReplacer {
   constructor(table, categories, contextWords) { Object.assign(this, { table, categories, contextWords }); }
   static fromObject({ table, categories = ['strong', 'mild'], contextWords = 2 }) { return new PhraseReplacer(table, categories, contextWords); }
   static async fromFile(path, options = {}) { return PhraseReplacer.fromObject({ table: JSON.parse(await readFile(path, 'utf8')), ...options }); }
-  normalize(word) { return word.toLowerCase().replace('’', "'").replace(/^[^a-z0-9']+|[^a-z0-9']+$/g, '').replace(/^'+|'+$/g, ''); }
+  tokens(text) { return text.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").match(/[a-z0-9]+(?:'[a-z0-9]+)*/g) ?? []; }
+  normalize(word) { return this.tokens(word).join(' '); }
   proposals(transcript) {
     const phrases = [];
     for (const category of this.categories) {
       if (!this.table[category]) throw new Error(`Unknown phrase category: ${category}`);
-      for (const [original, replacement] of Object.entries(this.table[category])) phrases.push({ words: original.split(' '), replacement, category });
+      for (const [original, replacement] of Object.entries(this.table[category])) {
+        const words = this.tokens(original);
+        if (words.length) phrases.push({ words, replacement, category });
+      }
     }
     phrases.sort((a, b) => b.words.length - a.words.length);
     const edits = [];
     for (const segment of transcript.segments) {
       const words = segment.words?.length ? segment.words : segment.text.split(/\s+/).map(word => ({ word }));
       const tokens = words.map(item => item.word);
-      const normalized = tokens.map(word => this.normalize(word));
+      const normalized = tokens.flatMap((word, index) => this.tokens(word).map(text => ({ text, index })));
       const hits = [];
-      for (let index = 0; index < tokens.length;) {
-        const matches = phrases.filter(item => item.words.every((word, offset) => normalized[index + offset] === word)), phrase = matches[0];
-        if (phrase) { hits.push({ start: index, end: index + phrase.words.length, ...phrase, categories: [...new Set(matches.filter(item => item.words.length === phrase.words.length).map(item => item.category))] }); index += phrase.words.length; }
+      for (let index = 0; index < normalized.length;) {
+        const matches = phrases.filter(item => item.words.every((word, offset) => normalized[index + offset]?.text === word)), phrase = matches[0];
+        if (phrase) {
+          const start = normalized[index].index, end = normalized[index + phrase.words.length - 1].index + 1;
+          const hit = { start, end, ...phrase, categories: [...new Set(matches.filter(item => item.words.length === phrase.words.length).map(item => item.category))] };
+          if (hits.length && start < hits.at(-1).end) {
+            hits.at(-1).end = end; hits.at(-1).replacement += ` ${hit.replacement}`; hits.at(-1).categories.push(...hit.categories);
+          } else hits.push(hit);
+          index += phrase.words.length;
+        }
         else index++;
       }
       if (!hits.length) continue;
@@ -59,20 +70,6 @@ export class PhraseReplacer {
       wordIds: transcript.segments.find(segment => segment.id === edit.segmentId).words.filter(word => word.start < edit.end && word.end > edit.start).map(word => word.id) }));
   }
   cleanText(text) {
-    const phrases = [];
-    for (const category of this.categories) for (const [original, replacement] of Object.entries(this.table[category] ?? {})) phrases.push({ original, replacement });
-    phrases.sort((a, b) => b.original.split(' ').length - a.original.split(' ').length);
-    const tokens = text.split(/\s+/), normalized = tokens.map(token => this.normalize(token)), result = [];
-    for (let i = 0; i < tokens.length;) {
-      const match = phrases.find(item => item.original.split(' ').every((word, offset) => normalized[i + offset] === word));
-      if (!match) { result.push(tokens[i++]); continue; }
-      const count = match.original.split(' ').length, first = tokens[i], last = tokens[i + count - 1];
-      let replacement = match.replacement;
-      if (first === first.toUpperCase()) replacement = replacement.toUpperCase();
-      else if (/^[A-Z]/.test(first)) replacement = replacement[0].toUpperCase() + replacement.slice(1);
-      result.push(first.match(/^[^A-Za-z0-9']*/)[0] + replacement + last.match(/[^A-Za-z0-9']*$/)[0]);
-      i += count;
-    }
-    return result.join(' ');
+    return this.proposals({ segments: [{ id: 'text', start: 0, end: 1, text, words: [] }] })[0]?.replacement ?? text;
   }
 }

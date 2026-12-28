@@ -6,6 +6,9 @@ import { FFmpeg } from './FFmpeg.js';
 import { SttClient } from './SttClient.js';
 import { TtsClient } from './TtsClient.js';
 import { TopicRewriteClient } from './TopicRewriteClient.js';
+import { TopicDecisionClient } from './TopicDecisionClient.js';
+import { TopicScreener } from './services/TopicScreener.js';
+import { EditPlanningCheckpoint } from './models/EditPlanningCheckpoint.js';
 import { Title } from './models/Title.js';
 import { Edits } from './models/Edits.js';
 import { AudioExtractor } from './services/AudioExtractor.js';
@@ -27,14 +30,15 @@ import { Dubs } from './models/Dubs.js';
 import { AudioComposer } from './services/AudioComposer.js';
 
 export class Orchestrator {
-  #config; #storage; #ffmpeg; #services; #rewriteFactory; #library; #title = null; #active = null; #running = null;
-  constructor(config, storage, ffmpeg, clients, services, rewriteFactory) {
+  #config; #storage; #ffmpeg; #services; #rewriteFactory; #screenerFactory; #library; #title = null; #active = null; #running = null;
+  constructor(config, storage, ffmpeg, clients, services, rewriteFactory, screenerFactory) {
     this.#config = config; this.#storage = storage; this.#ffmpeg = ffmpeg;
     this.clients = clients; this.#services = services; this.#rewriteFactory = rewriteFactory;
+    this.#screenerFactory = screenerFactory;
     this.#library = Library.fromObject({ storage, ffmpeg, indexPath: join(config.get('stateDirectory'), 'library.json'), workspaceDirectory: config.get('workspaceDirectory') });
   }
   static fromObject({ configuration = Configuration.fromObject(), storage = Storage.fromObject(), ffmpeg,
-    clients, services = {}, rewriteFactory } = {}) {
+    clients, services = {}, rewriteFactory, screenerFactory } = {}) {
     ffmpeg ??= FFmpeg.fromObject({ ffmpeg: configuration.get('ffmpeg'), ffprobe: configuration.get('ffprobe') });
     clients ??= { stt: SttClient.fromObject({ url: configuration.get('sttUrl') }), tts: TtsClient.fromObject({ url: configuration.get('ttsUrl') }) };
     const defaults = {
@@ -46,9 +50,14 @@ export class Orchestrator {
       referenceBuilder: VoiceReferenceBuilder.fromObject({ ffmpeg, storage, sampleRate: configuration.get('referenceSampleRate'),
         padSeconds: configuration.get('referencePadSeconds'), gapSeconds: configuration.get('referenceGapSeconds'), fadeSeconds: configuration.get('referenceFadeSeconds') }),
     };
+    const requestOptions = kind => ({ requestsPerMinute: configuration.get(`gemini${kind}RequestsPerMinute`), tokensPerMinute: configuration.get(`gemini${kind}TokensPerMinute`),
+      maxRetries: configuration.get('geminiMaxRetries'), retryDelayMs: configuration.get('geminiRetryDelayMs'), maxRetryDelayMs: configuration.get('geminiMaxRetryDelayMs') });
+    let rewriteClient, decisionClient;
     rewriteFactory ??= topics => TopicRewriter.fromObject({ topics, substituteGuidance: configuration.get('rewriteSubstituteGuidance'),
-      client: TopicRewriteClient.fromObject({ model: configuration.get('geminiModel') }) });
-    return new Orchestrator(configuration, storage, ffmpeg, clients, { ...defaults, ...services }, rewriteFactory);
+      client: rewriteClient ??= TopicRewriteClient.fromObject({ model: configuration.get('geminiModel'), requestOptions: requestOptions('Rewrite') }) });
+    screenerFactory ??= (topics, client) => TopicScreener.fromObject({ topics, threshold: configuration.get('topicDecisionThreshold'),
+      client: decisionClient ??= TopicDecisionClient.fromObject({ model: configuration.get('geminiDecisionModel'), apiKey: client.apiKey, requestOptions: requestOptions('Decision') }) });
+    return new Orchestrator(configuration, storage, ffmpeg, clients, { ...defaults, ...services }, rewriteFactory, screenerFactory);
   }
   get active() { return this.#active ? { ...this.#active } : null; }
   async initialize() {
@@ -455,9 +464,12 @@ export class Orchestrator {
       const selected = (after ?? before).studio.enabledCategories;
       const phraseReplacer = await PhraseReplacer.fromFile(this.#config.get('phraseTablePath'), { categories: selected.filter(category => !['manual', 'topic'].includes(category)), contextWords: 0 });
       const topics = operation === 'edits.plan' && data.useAi !== false && selected.includes('topic') ? await this.#storage.readText(this.#config.get('topicsPath')) : '';
-      const planner = EditPlanner.fromObject({ phraseReplacer,
-        topicRewriter: operation === 'edits.plan' && data.useAi !== false ? this.#rewriteFactory(topics) : null });
-      if (operation === 'edits.plan') after = await planner.planStudio(transcript, before, { useAi: data.useAi ?? true, batchSegments: this.#config.get('editPlanningBatchSegments'), onEvent });
+      const topicRewriter = operation === 'edits.plan' && data.useAi !== false ? this.#rewriteFactory(topics) : null;
+      const checkpoint = operation === 'edits.plan' && data.useAi !== false ? EditPlanningCheckpoint.fromObject({ path: join(this.#title.work, 'edit-planning-checkpoint.json'), storage: this.#storage }) : null;
+      const planner = EditPlanner.fromObject({ phraseReplacer, topicRewriter,
+        topicScreener: topicRewriter && selected.includes('topic') && this.#config.get('topicPreflight') ? this.#screenerFactory(topics, topicRewriter.client) : null });
+      if (operation === 'edits.plan') after = await planner.planStudio(transcript, before, { useAi: data.useAi ?? true, batchSegments: this.#config.get('editPlanningBatchSegments'),
+        maxCharacters: this.#config.get('editPlanningMaxCharacters'), contextSegments: this.#config.get('editPlanningContextSegments'), checkpoint, onEvent });
       else for (const edit of after.edits) if (data.change.type === 'setCategories' || !before.edits.some(saved => saved.id === edit.id && saved.replacement === edit.replacement)) edit.warnings = [...(edit.warnings ?? []).filter(code => !['REPLACEMENT_UNCHANGED', 'REPLACEMENT_STILL_MATCHES_FILTER'].includes(code)), ...planner.replacementWarnings(edit)];
       const next = { ...artifacts, edits: path('edits.json') };
       if (!artifacts.studioTranscript) { next.studioTranscript = path('working-transcript.json'); await TranscriptCorrections.saveWorking(next.studioTranscript, transcript, this.#storage); delete next.corrections; }
@@ -466,7 +478,9 @@ export class Orchestrator {
       if (dubs.schema_version === 2) Dubs.fromObject({ ...dubs, dubs: dubs.dubs.filter(dub => !removed.has(dub.editId)) }).validate(transcript, after);
       if (removedDubs.length) { next.dubs = path('dubs.json'); await this.#storage.writeJson(next.dubs, { ...dubs, ...(dubs.schema_version === 2 ? { revision: dubs.revision + 1 } : {}), dubs: dubs.dubs.filter(dub => !removed.has(dub.editId)) }); }
       if (before.compositionFingerprint !== after.compositionFingerprint) for (const key of ['patchRecord', 'patchedAudio', 'output', 'outputRecord']) delete next[key];
-      await this.#title.finish(attempt, { artifacts: next }); onEvent({ phase: 'saved' });
+      await this.#title.finish(attempt, { artifacts: next });
+      if (checkpoint) try { await checkpoint.clear(); } catch { onEvent({ phase: 'saved_checkpoint_retained' }); }
+      onEvent({ phase: 'saved' });
       return { ...await this.#editSnapshot(), active: false, createdEditId: after.edits.find(edit => !before.edits.some(saved => saved.id === edit.id))?.id ?? null };
     } catch (error) { await this.#title.finish(attempt, {}, error); throw error; }
   }

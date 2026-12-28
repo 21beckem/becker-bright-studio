@@ -105,7 +105,30 @@ Configuration can be supplied with `--config path.json`; it overrides the defaul
 
 AI receives the original transcript plus marked phrase windows, table suggestions, categories, and durations. Table suggestions are optional wording; AI may refine a marked window or replace its whole line. Whole-line rewrites retain the categories of their phrase matches. The prompt asks for natural grammar, similar syllables/stress/rhythm, and similar mouth sounds where practical. This is text guidance, not measured lip synchronization or emotion transfer.
 
-`rewriteSubstituteGuidance` config controls substitute vocabulary. Its default acknowledges the owner's suggested "shoot" without treating every minced oath as acceptable. `geminiModel` selects the provider model. Provider calls and the existing credential loader are unchanged.
+`rewriteSubstituteGuidance` config controls substitute vocabulary. Its default acknowledges the owner's suggested "shoot" without treating every minced oath as acceptable. `geminiModel` selects the rewrite model. The existing credential loader is retained; provider requests send credentials in a header and apply the retry/pacing settings below.
+
+Studio automatic editing now screens topic content with `gemini-decision-2` before requesting rewrite wording. Enabled phrase-table matches bypass screening scores. Topic targets and phrase matches are grouped for rewriting with nearby original dialogue as context; context-only lines cannot be changed. Phrase matching ignores punctuation/case differences in both table entries and transcripts, including punctuation-only word blocks and punctuation joining words. Original transcript text, word identities, and timings are retained. Categories still control detection: `Oh my God` is in Religious, which must be enabled to detect it through the phrase table.
+
+Screening sends each dialogue line once, shares policy/rules once per request, and uses short local line numbers in its questions. Source IDs, word metadata, and duplicate word text stay local. Saved replacements are inserted as fixed dialogue parts, with remaining source wording available for new topic checks. Responses map back to source segment IDs locally. The compact screening prompt has its own checkpoint version; older-format screening responses are not reused, while compatible rewrite checkpoints remain available.
+
+Settings in the server JSON configuration (passed with `--config`) include:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `topicPreflight` | `true` | Screen topics first; `false` sends all eligible dialogue for topic rewriting. |
+| `geminiDecisionModel` | `gemini-decision-2` | Decision model, independent of `geminiModel` for rewriting. |
+| `topicDecisionThreshold` | `0.2` | Forward a segment when its probability of requiring a topic edit reaches this value. Initial conservative value; real dialogue calibration is still needed. |
+| `editPlanningBatchSegments` | `60` | Segment cap for screening/rewriting batches (surrounding context can exceed it for a single target). |
+| `editPlanningMaxCharacters` | `24000` | Additional source-data size budget for grouping segments; a single segment is never split. |
+| `editPlanningContextSegments` | `2` | Nearby segments on each side of targets. |
+| `geminiDecisionRequestsPerMinute` / `geminiDecisionTokensPerMinute` | `180` / `45000` | Local screening budgets. |
+| `geminiRewriteRequestsPerMinute` / `geminiRewriteTokensPerMinute` | `10` / `45000` | Local rewrite budgets; adjust to the active model's project quotas. |
+| `geminiMaxRetries` | `4` | Additional attempts for HTTP 429 and transient server errors. |
+| `geminiRetryDelayMs` / `geminiMaxRetryDelayMs` | `60000` / `180000` | Initial and maximum retry delays. Longer provider-required delays stop the attempt for a later retry. |
+
+Minute budgets use estimated input tokens before each request and provider usage afterward. They cannot guarantee avoidance of project quotas shared with other applications; HTTP quota responses still trigger bounded waiting/retries. Studio displays waiting and resume progress. A request larger than its configured token budget fails with guidance to reduce batching settings. Missing/invalid screening answers fail the attempt instead of silently treating dialogue as clean. These features apply to Studio `edits.plan`; legacy `topic`/`plan` retain their existing planning flow, with shared provider retry behavior.
+
+Successful screening and rewrite responses are saved in `edit-planning-checkpoint.json` in the title workspace, including empty results. After a failure or restart, run automatic editing again to reuse matching completed requests. Cache keys follow actual request inputs, so changed dialogue, context, wording, filters, prompts, or models cannot reuse incompatible responses. Threshold changes re-evaluate saved probabilities. Visible edits are published only after the whole run succeeds; failed final commits also preserve checkpoints. Checkpoints are removed after successful publication. A provider response lost before it can be saved may still need to be requested again.
 
 The AI reply retains `id`, `replacement`, and `reason`, and now supports `scope` (`phrase` or `line`), `suggestionIndex` (the supplied phrase-window index), and a boolean `topic` flag for category attribution. These are AI response fields, not additions to the STT/TTS WebSocket protocol. Unknown segments, invalid windows, and duplicate responses fail validation before saving.
 

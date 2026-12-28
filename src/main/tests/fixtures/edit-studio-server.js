@@ -18,6 +18,7 @@ class EditStudioTestServer {
     if (!await storage.exists(input)) await ffmpeg.write(['-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=20', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=20', '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'], input);
     const configuration = Configuration.fromObject({ serverPort: 8793, startPython: false, pythonServices: [], stateDirectory: join(this.#directory, 'state'), workspaceDirectory: join(this.#directory, 'titles'), previewWindowSeconds: 5 });
     const orchestrator = Orchestrator.fromObject({ configuration, storage, ffmpeg,
+      screenerFactory: () => null,
       rewriteFactory: topics => TopicRewriter.fromObject({ topics, client: { async rewrite(prompt) {
         const suggestions = JSON.parse(prompt.split('Phrase suggestions: ')[1].split('\nOccupied word IDs:')[0]);
         await new Promise(resolve => setTimeout(resolve, 750));
